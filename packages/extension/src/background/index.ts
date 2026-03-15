@@ -64,6 +64,73 @@ const BADGE_COLORS = {
   partial: '#F59E0B',   // 橙色
   update: '#8B5CF6',    // 紫色 - 有新版本
 }
+const SIDE_PANEL_PAGE = 'src/popup/index.html'
+
+function buildSidePanelPath(path?: string) {
+  return path ? `${SIDE_PANEL_PAGE}#${path}` : SIDE_PANEL_PAGE
+}
+
+async function enableSidePanelActionClick() {
+  const sidePanel = (chrome as any).sidePanel
+  if (!sidePanel?.setPanelBehavior) {
+    return
+  }
+
+  try {
+    await sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+  } catch (error) {
+    logger.warn(' Failed to set side panel behavior:', error)
+  }
+}
+
+async function openSidePanel(path?: string, tabId?: number) {
+  const sidePanel = (chrome as any).sidePanel
+  if (!sidePanel?.open || !sidePanel?.setOptions) {
+    return false
+  }
+
+  let resolvedTabId = tabId
+  if (resolvedTabId === undefined) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    resolvedTabId = tab?.id
+  }
+
+  if (resolvedTabId === undefined) {
+    return false
+  }
+
+  const panelPath = buildSidePanelPath(path)
+  await sidePanel.setOptions({
+    tabId: resolvedTabId,
+    path: panelPath,
+    enabled: true,
+  })
+  await sidePanel.open({ tabId: resolvedTabId })
+  return true
+}
+
+async function openPopupWindow(path?: string) {
+  const popupUrl = chrome.runtime.getURL(SIDE_PANEL_PAGE) + (path ? `#${path}` : '')
+  const width = 396
+  const height = 560
+  const currentWindow = await chrome.windows.getCurrent()
+  const left = currentWindow.left !== undefined && currentWindow.width !== undefined
+    ? Math.round(currentWindow.left + (currentWindow.width - width) / 2)
+    : undefined
+  const top = currentWindow.top !== undefined && currentWindow.height !== undefined
+    ? Math.round(currentWindow.top + (currentWindow.height - height) / 2)
+    : undefined
+
+  await chrome.windows.create({
+    url: popupUrl,
+    type: 'popup',
+    width,
+    height,
+    left,
+    top,
+    focused: true,
+  })
+}
 
 /**
  * 更新扩展 Badge
@@ -118,6 +185,19 @@ async function clearSyncState() {
   await chrome.storage.local.remove(SYNC_STATE_KEY)
   await chrome.action.setBadgeText({ text: '' })
 }
+
+// 启用点击扩展图标打开侧边栏
+enableSidePanelActionClick().catch(() => {})
+chrome.action.onClicked.addListener(async (tab) => {
+  try {
+    const openedSidePanel = await openSidePanel(undefined, tab?.id)
+    if (!openedSidePanel) {
+      await openPopupWindow()
+    }
+  } catch (error) {
+    logger.error(' Failed to open panel from action click:', error)
+  }
+})
 
 // 消息类型
 type MessageAction =
@@ -441,33 +521,12 @@ async function handleMessage(message: MessageAction, sender?: chrome.runtime.Mes
     }
 
     case 'OPEN_SYNC_PAGE': {
-      // 获取扩展的 popup 页面 URL (支持 hash 路由)
       const path = message.path || ''
-      const popupUrl = chrome.runtime.getURL('src/popup/index.html') + (path ? `#${path}` : '')
-
-      // 窗口尺寸
-      const width = 396
-      const height = 560
-
-      // 获取当前窗口信息以计算居中位置
-      const currentWindow = await chrome.windows.getCurrent()
-      const left = currentWindow.left !== undefined && currentWindow.width !== undefined
-        ? Math.round(currentWindow.left + (currentWindow.width - width) / 2)
-        : undefined
-      const top = currentWindow.top !== undefined && currentWindow.height !== undefined
-        ? Math.round(currentWindow.top + (currentWindow.height - height) / 2)
-        : undefined
-
-      // 在新窗口中打开同步页面（居中显示）
-      await chrome.windows.create({
-        url: popupUrl,
-        type: 'popup',
-        width,
-        height,
-        left,
-        top,
-        focused: true,
-      })
+      const openedSidePanel = await openSidePanel(path, sender?.tab?.id)
+      if (openedSidePanel) {
+        return { success: true }
+      }
+      await openPopupWindow(path)
       return { success: true }
     }
 

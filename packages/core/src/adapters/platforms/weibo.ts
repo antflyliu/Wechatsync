@@ -84,31 +84,58 @@ export class WeiboAdapter extends CodeAdapter {
     })
     const html = await response.text()
 
-    const configMatch = html.match(/config:\s*JSON\.parse\('(.+?)'\)/)
-    if (!configMatch) {
-      logger.error('Failed to find config in HTML')
+    const parsed = this.extractUserConfigFromHtml(html)
+    if (!parsed) {
+      logger.debug('Weibo config not found in HTML (likely not logged in).')
       return null
     }
 
-    try {
-      const configJson = configMatch[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\')
-      const config = JSON.parse(configJson)
+    this.userConfig = parsed
+    logger.debug('User config:', this.userConfig)
+    return this.userConfig
+  }
 
-      if (!config.uid) {
-        return null
+  private extractUserConfigFromHtml(html: string): WeiboUserConfig | null {
+    const patterns = [
+      /config:\s*JSON\.parse\('(.+?)'\)/,
+      /config:\s*JSON\.parse\("(.+?)"\)/,
+      /config\s*=\s*JSON\.parse\('(.+?)'\)/,
+      /config\s*=\s*JSON\.parse\("(.+?)"\)/,
+    ]
+
+    for (const pattern of patterns) {
+      const match = html.match(pattern)
+      if (!match) continue
+
+      try {
+        const configJson = match[1]
+          .replace(/\\\\/g, '\\')
+          .replace(/\\'/g, "'")
+          .replace(/\\"/g, '"')
+        const config = JSON.parse(configJson)
+        if (config?.uid) {
+          return {
+            uid: String(config.uid),
+            nick: config.nick || '',
+            avatar_large: config.avatar_large || '',
+          }
+        }
+      } catch (error) {
+        logger.debug('Failed to parse config JSON:', error)
       }
+    }
 
-      this.userConfig = {
-        uid: String(config.uid),
-        nick: config.nick || '',
-        avatar_large: config.avatar_large || '',
-      }
-
-      logger.debug('User config:', this.userConfig)
-      return this.userConfig
-    } catch (e) {
-      logger.error('Failed to parse config:', e)
+    const uidMatch = html.match(/"uid"\s*:\s*"?([0-9]+)"?/i)
+    if (!uidMatch) {
       return null
+    }
+
+    const nickMatch = html.match(/"nick"\s*:\s*"([^"]*)"/i)
+    const avatarMatch = html.match(/"avatar_large"\s*:\s*"([^"]*)"/i)
+    return {
+      uid: uidMatch[1],
+      nick: nickMatch?.[1] || '',
+      avatar_large: avatarMatch?.[1] || '',
     }
   }
 
